@@ -46,6 +46,9 @@ def getDictsForLang(lang: str, dicts: list):
     results.append("Wiktionary (English)")
     if lang in gtrans_languages:
         results.append("Google Translate")
+    if lang == "fi":
+        # The prompt is Finnish-specific; other languages keep the existing sources.
+        results.append("LLM Translation")
     results.extend([item['name'] for item in dicts
                     if item['lang'] == lang and item['type'] != "freq" and item['type'] != 'audiolib'])
     return results

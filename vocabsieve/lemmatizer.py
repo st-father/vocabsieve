@@ -4,6 +4,12 @@ import re
 from functools import lru_cache
 import unicodedata
 
+from . import llm_lemmatizer as _llm
+
+# Re-export so main.py stores results through the usual module.
+store_llm_result = _llm.store_result
+clear_llm_result = _llm.clear
+
 PYMORPHY_SUPPORT = []
 morph = {}
 try:
@@ -77,9 +83,10 @@ def removeAccents(word) -> str:
 
 
 @lru_cache(maxsize=500000)
-def lemmatize(word, language, greedy=False):
-    """Lemmatize a word. We will use PyMorphy for RU, UK, simplemma for others,
-    and if that isn't supported , we give up. Should not fail under any circumstances"""
+def _lemmatize_cached(word, language, greedy=False):
+    """Cached word-level lemmatization for non-Finnish languages (pymorphy3 for
+    ru/uk, simplemma otherwise). Safe to cache: context-free.
+    Should not fail under any circumstances."""
     try:
         if language == 'ru':
             word = removeAccents(word)
@@ -97,3 +104,22 @@ def lemmatize(word, language, greedy=False):
     except Exception as e:  # pylint: disable=redefined-outer-name
         print(repr(e))
         return word
+
+
+def lemmatize(word, language, greedy=False):
+    """Dispatch lemmatization. Finnish uses the lemma the LLM returned for the
+    click currently being processed; anything else — a different word, a failed
+    call, a non-interactive caller — falls through to the original cached
+    simplemma path. Not itself cached on the Finnish path: it depends on
+    external per-click state."""
+    if not word:
+        return word
+    if language == 'fi':
+        # Never-fail contract: a broken LLM path must degrade, never raise.
+        try:
+            lemma = _llm.lemma_for(word)
+            if lemma is not None:
+                return lemma
+        except Exception as e:  # pylint: disable=broad-except
+            print("llm lemma lookup failed, falling back to simplemma:", repr(e))
+    return _lemmatize_cached(word, language, greedy)

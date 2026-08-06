@@ -24,7 +24,10 @@ from .global_names import datapath, lock, app, settings  # First local import
 from .analyzer import BookAnalyzer
 from .config import ConfigDialog
 from .stats import StatisticsWindow
-from .dictionary import preprocess_clipboard
+from .dictionary import preprocess_clipboard, langs_supported
+from .llm_worker import LlmLookupWorker
+from .llm_lemmatizer import is_configured as llm_is_configured
+from .llm_lemmatizer import decide as llm_decide
 from .local_dictionary import dictdb
 from .importer import KindleVocabImporter, KoreaderVocabImporter, AutoTextImporter, WordListImporter
 from .reader import ReaderServer
@@ -49,7 +52,7 @@ from .tools import (
 from .ui import MainWindowBase, WordMarkingDialog
 from .models import (AudioSourceGroup, KnownMetadata, LookupRecord, SRSNote, TrackingDataError,
                      WordRecord, LookupTrigger)
-from .lemmatizer import lem_word
+from .lemmatizer import lem_word, store_llm_result, clear_llm_result
 from .uncaught_hook import ExceptionCatcher
 
 
@@ -71,6 +74,10 @@ class MainWindow(MainWindowBase):
         self.last_added_note_id: int = -1
         self.previous_word: str = ""
         self.previous_trigger: LookupTrigger = LookupTrigger.double_clicked
+        self.llm_generation: int = 0
+        self.llm_threads: list = []
+        self.llm_workers: list = []
+        self.pending_lookup: tuple = ("", False, LookupTrigger.double_clicked)
         self.pause_polling: bool = False
         self.cognates: set[str] = set()
         app.applicationStateChanged.connect(self.onApplicationStateChanged)
@@ -795,6 +802,64 @@ class MainWindow(MainWindowBase):
         if target == self.previous_word and trigger == self.previous_trigger:
             logger.debug("Same word and trigger as previous, skipping look up")
             return
+
+        # Finnish: the lemma comes from a network call, so it cannot be resolved
+        # on the UI thread. Start a worker and continue in onLlmResult(). Nothing
+        # in the UI changes until the answer arrives.
+        #
+        # Deliberate triggers only. lookup() is also reached from lookupHovered()
+        # (main.py:695), which fires for every word the cursor crosses while Shift
+        # is held — one billed request and one QThread per word of a mouse sweep.
+        # shortcut_exact passes no_lemma=True, i.e. "do not lemmatize", so paying
+        # for a lemma there is pointless. Both fall through to simplemma, instantly.
+        if (settings.value("target_language", "en") == "fi"
+                and llm_is_configured()
+                and not no_lemma
+                and trigger in (LookupTrigger.double_clicked, LookupTrigger.shortcut_normal)):
+            self.llm_generation += 1
+            generation = self.llm_generation
+            target_language = langs_supported.get(settings.value("gtrans_lang", "en"), "English")
+            thread = QThread()
+            worker = LlmLookupWorker(generation, target, self.sentence.toPlainText(), target_language)
+            worker.moveToThread(thread)
+            thread.started.connect(worker.run)
+            worker.done.connect(self.onLlmResult)
+            worker.finished.connect(thread.quit)
+            worker.finished.connect(worker.deleteLater)
+            thread.finished.connect(thread.deleteLater)
+            thread.start()
+            # Keep references or Qt garbage-collects the running thread and crashes
+            self.llm_threads.append(thread)
+            self.llm_workers.append(worker)
+            self.pending_lookup = (target, no_lemma, trigger)
+            # Arm the duplicate guard now, not when the reply lands. Otherwise a
+            # second double-click during the silent ~1s wait passes the check at
+            # the top of this method and starts a second billed request whose
+            # answer is then discarded by the generation check.
+            self.previous_word = target
+            self.previous_trigger = trigger
+            return
+
+        self.finishLookup(target, no_lemma, trigger)
+
+    @pyqtSlot(int, str, object)
+    def onLlmResult(self, generation: int, word: str, result) -> None:
+        """Continue a Finnish lookup once the LLM answered. Stale replies are dropped.
+        The decision itself lives in llm_lemmatizer.decide() so it is unit-testable."""
+        action = llm_decide(generation, self.llm_generation, result)
+        if action == "drop":
+            logger.debug(f"Dropping stale LLM reply for {word!r} (gen {generation} != {self.llm_generation})")
+            return
+        if action == "clear":
+            logger.info(f"LLM lookup failed for {word!r} ({result.error}); falling back to simplemma")
+            clear_llm_result()
+        else:
+            store_llm_result(word, result)
+        target, no_lemma, trigger = self.pending_lookup
+        self.finishLookup(target, no_lemma, trigger)
+
+    def finishLookup(self, target: str, no_lemma: bool, trigger) -> None:
+        """The rest of the original lookup(): everything downstream of the lemma."""
         if settings.value("bold_word", True, type=bool):
             self.boldWordInSentence(target)
         langcode = settings.value("target_language", "en")
@@ -835,6 +900,16 @@ class MainWindow(MainWindowBase):
 
     def setSentence(self, content) -> None:
         self.sentence.setText(str.strip(content))
+        # New subtitle -> allow re-looking-up a word even if it equals the last
+        # looked-up word, so its lemma/frequency refresh for the new context.
+        # (Otherwise lookup()'s previous_word/trigger guard skips the repeat.)
+        self.previous_word = ""
+        # ...and invalidate any reply still in flight for the previous subtitle.
+        # Without this the late reply passes the generation check, fills the
+        # fields for a sentence no longer on screen, and — because finishLookup
+        # ends by re-setting previous_word — silently undoes the reset above, so
+        # clicking that same word in the new subtitle would do nothing at all.
+        self.llm_generation += 1
 
     def setWord(self, content) -> None:
         self.word.setText(content)

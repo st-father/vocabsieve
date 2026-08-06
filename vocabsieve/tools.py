@@ -24,7 +24,8 @@ from charset_normalizer import from_bytes, from_path
 from ebooklib import epub, ITEM_DOCUMENT
 from .sources import (WiktionarySource, GoogleTranslateSource,
                       LocalDictionarySource, LocalFreqSource,
-                      LocalAudioSource, ForvoAudioSource
+                      LocalAudioSource, ForvoAudioSource,
+                      LLMTranslationSource
                       )
 from .models import (LemmaPolicy, DisplayMode, SRSNote,
                      SourceOptions, DictionarySource, FreqSource, AnkiSettings,
@@ -452,6 +453,8 @@ def make_dict_source(src_name: str) -> DictionarySource:
             settings.value("gtrans_api", "https://lingva.lunar.icu"),
             settings.value("gtrans_lang", "en")
         )
+    elif src_name == "LLM Translation":
+        return LLMTranslationSource(langcode, options)
     else:  # Local, /TODO error handling
         return LocalDictionarySource(langcode, options, src_name)
 
