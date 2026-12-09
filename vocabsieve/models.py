@@ -62,6 +62,7 @@ class SRSNote:
     audio_path: Optional[str] = None
     image: Optional[str] = None
     tags: Optional[list[str]] = None
+    frequency: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,7 @@ class AnkiSettings:
     definition2_field: Optional[str] = None
     audio_field: Optional[str] = None
     image_field: Optional[str] = None
+    frequency_field: Optional[str] = None
     tags: Optional[list[str]] = None
 
 

@@ -80,6 +80,38 @@ which has no rotation.
   in prints would otherwise raise `UnicodeEncodeError` on Windows cp125x and pop
   an error dialog). The torch pre-import block is gone along with torch.
 
+## Writing the frequency rank into the note (cycle 4)
+
+Upstream VocabSieve keeps a half-removed **frequency field** setting: `config/anki_tab.py`
+creates the combobox, loads and saves it as `frequency_field`, but the `addRow` that
+would show it is commented out, so it never appears in Configure → Anki. Nothing else
+reads the key either — `AnkiSettings` has no such member and `prepareAnkiNoteDict()`
+builds no such field. So the rank was computed and shown on screen, but nothing ever
+carried it into Anki — cards created here were leaving `Frequency` empty regardless
+of how that setting was set.
+
+- `models.py`: `SRSNote.frequency` and `AnkiSettings.frequency_field`, both optional,
+  both appended at the end so existing keyword call sites are untouched.
+- `ui/main_window_base.py::getAnkiSettings()`: starts reading the existing
+  `frequency_field` key.
+- `tools.py::prepareAnkiNoteDict()`: adds the field only when it is configured, is not
+  `<disabled>`, and a rank was found. A missing rank leaves the field out entirely
+  rather than writing an empty string, so a later batch pass can still fill it.
+- `main.py::createNote()`: looks the rank up afresh via `freq_widget.getFreq()` instead
+  of reading the widget's text — the widget may be in "stars" display mode, where its
+  text is not a number. By then `self.word` holds the LLM lemma, which is what the
+  frequency list is keyed on. `getFreq()` returns `-1` for a word outside the list and
+  `-2` when no source is configured; only values above zero are written.
+- `config/anki_tab.py`: the commented-out `addRow` is restored and relabelled
+  `Field name for "Frequency"`. Without it the setting cannot be changed from the UI
+  at all — the first cut of this patch missed that, and the registry stayed at
+  `<disabled>` for months while the code path was ready.
+- `tests/test_prepare_anki_note.py` (new): covers configured / `<disabled>` / unset
+  field and the missing-rank case.
+
+Both settings must be set for this to do anything: **General → Frequency list** picks
+the source, **Anki → Frequency field** picks the destination.
+
 ## Behaviour worth knowing
 - **A lookup takes a few seconds** — ~3 s measured on `gemini-3.6-flash`, the default
   during development; `gemini-3.5-flash-lite` replaced it because the user found it

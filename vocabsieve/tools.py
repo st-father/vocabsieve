@@ -95,6 +95,8 @@ def prepareAnkiNoteDict(anki_settings: AnkiSettings, note: SRSNote) -> dict:
         },
         "tags": []
     }
+    if anki_settings.frequency_field and anki_settings.frequency_field != "<disabled>" and note.frequency:
+        content["fields"][anki_settings.frequency_field] = note.frequency  # type: ignore
     if anki_settings.tags:
         content["tags"].extend(anki_settings.tags)  # type: ignore
     if note.tags:

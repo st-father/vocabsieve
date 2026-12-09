@@ -227,6 +227,7 @@ class MainWindowBase(QMainWindow):
             definition2_field=settings.value("definition2_field"),
             audio_field=settings.value("pronunciation_field"),
             image_field=settings.value("image_field"),
+            frequency_field=settings.value("frequency_field"),
         )
 
     def getWordActionWeights(self) -> WordActionWeights:

@@ -1045,6 +1045,10 @@ class MainWindow(MainWindowBase):
 
         logger.info("Creating note")
 
+        # Look the rank up afresh: the widget may be showing stars rather than a number,
+        # and by now self.word holds the lemma, which is what the frequency list is keyed on.
+        word_freq = self.freq_widget.getFreq(self.word.text())
+
         note = SRSNote(
             word=self.word.text(),
             sentence=sentence,
@@ -1052,6 +1056,7 @@ class MainWindow(MainWindowBase):
             definition2=self.definition2.toAnki(),
             audio_path=self.audio_selector.current_audio_path,
             image=self.image_path,
+            frequency=str(word_freq) if word_freq > 0 else None,
             tags=settings.value("tags", "vocabsieve").strip().split() + self.tags.text().strip().split()
         )
 

@@ -175,9 +175,9 @@ class AnkiTab(BaseTab):
         layout.addRow(
             QLabel('Field name for "Word"'),
             self.word_field)
-        #layout.addRow(
-        #    QLabel('Field name for "Frequency Stars"'),
-        #    self.frequency_field)
+        layout.addRow(
+            QLabel('Field name for "Frequency"'),
+            self.frequency_field)
         layout.addRow(
             QLabel('Field name for "Definition"'),
             self.definition1_field)
