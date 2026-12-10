@@ -356,3 +356,9 @@ def test_analyze_reports_a_reply_that_is_not_a_json_object(monkeypatch, content)
 
     assert result.lemma is None
     assert "JSON object" in result.error
+
+
+def test_build_prompt_does_not_substitute_inside_the_inserted_text():
+    out = llm.build_prompt("{word} in {sentence} ({language})", "voi", "see {word} and {language}",
+                           "Finnish", "Russian")
+    assert out == "voi in see {word} and {language} (Finnish)"

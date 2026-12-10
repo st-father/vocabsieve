@@ -83,6 +83,7 @@ class LlmTab(BaseTab):
         self._models_for = ""
         self._test_for = ""
         self._test_started = 0.0
+        self._key_loaded = False   # the keyring is read on first show, see _load_key_field
 
     def setupWidgets(self):
         for provider in PROVIDERS:
@@ -100,6 +101,7 @@ class LlmTab(BaseTab):
         self.timeout.setSuffix(" s")
         for label in (self.key_status, self.models_status, self.test_status):
             label.setWordWrap(True)
+            label.setTextFormat(Qt.PlainText)   # model replies and server errors may start with "<"
 
         with _quiet(self.provider):
             self.provider.setCurrentIndex(max(0, self.provider.findData(ls.provider_id(settings))))
@@ -165,27 +167,38 @@ class LlmTab(BaseTab):
     def _load_provider_fields(self) -> None:
         """Show the selected provider's URL, key and model without saving anything."""
         pid = self._provider_id()
-        provider = get_provider(pid)
         is_custom = pid == "custom"
         with _quiet(self.base_url):
             self.base_url.setText(ls.base_url(settings, pid))
         self.base_url.setReadOnly(not is_custom)
         self.base_url.setPlaceholderText("http://localhost:8080/v1" if is_custom else "")
+        if self._key_loaded:
+            self._load_key_field()
+        with _quiet(self.model):
+            self.model.clear()
+            self.model.setEditText(ls.model(settings, pid))
 
+    def _load_key_field(self) -> None:
+        """Read the key from the keyring into the field. Deferred until the tab is
+        first shown: opening Configure builds every tab, and on Linux a keyring read
+        can pop up an unlock prompt for someone who never uses the LLM lookup."""
+        pid = self._provider_id()
         key, location = ls.load_api_key(settings, pid)
         shown = "" if location is ls.KeyLocation.ENVIRONMENT else key
         with _quiet(self.api_key):
             self.api_key.setText(shown)
         self._loaded_key = shown
+        self._key_loaded = True
         if location is ls.KeyLocation.ENVIRONMENT:
             self.api_key.setPlaceholderText(ENV_KEY_TEXT)
         else:
-            self.api_key.setPlaceholderText("" if provider.key_required else "Optional")
+            self.api_key.setPlaceholderText("" if get_provider(pid).key_required else "Optional")
         self.key_status.setText(_key_status_text(location))
 
-        with _quiet(self.model):
-            self.model.clear()
-            self.model.setEditText(ls.model(settings, pid))
+    def showEvent(self, event) -> None:  # pylint: disable=invalid-name
+        super().showEvent(event)
+        if not self._key_loaded:
+            self._load_key_field()
 
     @pyqtSlot(int)
     def _on_provider_changed(self, _index: int) -> None:
@@ -204,6 +217,8 @@ class LlmTab(BaseTab):
 
     @pyqtSlot()
     def _save_key(self) -> None:
+        if not self._key_loaded:   # nothing on screen to save yet
+            return
         text = ls.clean_key(self.api_key.text())
         if text == self._loaded_key:
             return

@@ -18,6 +18,7 @@ from loguru import logger
 from .llm_providers import chat_url, describe_error, redact_key
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+_PLACEHOLDER = re.compile(r"\{(word|sentence|translation_language|language)\}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,16 +66,15 @@ def build_prompt(template: str, word: str, sentence: str, language: str,
                  translation_language: str) -> str:
     """Fill the prompt's placeholders with this lookup's data.
 
-    str.replace, never str.format: a prompt may contain literal braces, such as a
-    JSON example. {word} and {sentence} are appended if the template omits them,
-    because the model cannot answer without that data; the language placeholders
-    are optional.
+    One pass over the four known names, never str.format: a prompt may contain
+    literal braces (a JSON example), and text inserted for one placeholder (a
+    sentence that happens to contain "{word}") must not be substituted again.
+    {word} and {sentence} are appended if the template omits them, because the
+    model cannot answer without that data; the language placeholders are optional.
     """
-    result = (template
-              .replace("{sentence}", sentence)
-              .replace("{word}", word)
-              .replace("{translation_language}", translation_language)
-              .replace("{language}", language))
+    values = {"word": word, "sentence": sentence, "language": language,
+              "translation_language": translation_language}
+    result = _PLACEHOLDER.sub(lambda match: values[match.group(1)], template)
     if "{word}" not in template:
         result += f"\n\nWord: {word}"
     if "{sentence}" not in template:

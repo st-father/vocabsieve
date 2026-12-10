@@ -49,8 +49,9 @@ def normalize_base_url(url: str) -> str:
     """Accept a base URL however the user typed it: spaces, a trailing slash,
     or the full chat-completions endpoint pasted from a provider's docs."""
     url = (url or "").strip().rstrip("/")
-    if url.endswith(_CHAT_SUFFIX):
-        url = url[:-len(_CHAT_SUFFIX)].rstrip("/")
+    for suffix in (_CHAT_SUFFIX, "/models"):
+        if url.endswith(suffix):
+            url = url[:-len(suffix)].rstrip("/")
     return url
 
 
@@ -62,9 +63,15 @@ def models_url(base_url: str) -> str:
     return normalize_base_url(base_url) + "/models"
 
 
+# Local servers (Ollama, LM Studio) accept any placeholder key such as "x" or
+# "lm-studio"; a string this short is not a secret, and replacing every "x" in an
+# error message would only garble it. Real provider keys are far longer.
+_MIN_SECRET_LENGTH = 8
+
+
 def redact_key(text: str, key: str) -> str:
     """Hide every occurrence of the API key in text bound for a log or the UI."""
-    return text.replace(key, "***") if key else text
+    return text.replace(key, "***") if len(key or "") >= _MIN_SECRET_LENGTH else text
 
 
 def describe_error(error: Exception, key: str) -> str:

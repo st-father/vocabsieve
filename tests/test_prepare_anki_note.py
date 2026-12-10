@@ -4,8 +4,8 @@ from vocabsieve.tools import prepareAnkiNoteDict
 
 def make_settings(**kwargs) -> AnkiSettings:
     defaults = dict(
-        deck="uusi",
-        model="Простая с аудио",
+        deck="Mining",
+        model="Basic",
         word_field="Word",
         sentence_field="Sentence",
         definition1_field="Definition",

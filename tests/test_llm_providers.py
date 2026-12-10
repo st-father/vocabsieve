@@ -120,3 +120,16 @@ def test_fetch_models_error_includes_the_server_reply_without_the_key(monkeypatc
         fetch_models("https://x.test/v1", "secret-key", 5)
     assert "Invalid API key" in str(excinfo.value)
     assert "secret-key" not in str(excinfo.value)
+
+
+def test_redact_key_leaves_text_alone_for_short_dummy_keys():
+    # Local servers accept any key; "x" or "lm" are not secrets, and replacing every
+    # "x" would garble the error text ("e***ceeded").
+    assert redact_key("Max retries exceeded", "x") == "Max retries exceeded"
+    assert redact_key("token secret-key here", "secret-key") == "token *** here"
+
+
+@pytest.mark.parametrize("url", ["https://x.test/v1/models", "https://x.test/v1/models/"])
+def test_a_pasted_models_url_is_normalized_too(url):
+    assert chat_url(url) == "https://x.test/v1/chat/completions"
+    assert models_url(url) == "https://x.test/v1/models"
