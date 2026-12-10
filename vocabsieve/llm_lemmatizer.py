@@ -1,30 +1,36 @@
-"""LLM-backed Finnish lookup for VocabSieve (cycle 3).
+"""LLM-backed word lookup for VocabSieve.
 
-Replaces the Stanza lemmatizer. One call per click returns both the lemma
-(in the context of the sentence) and a translation. Deliberately free of Qt
-imports so it can be unit-tested without a QApplication; the threading wrapper
-lives in llm_worker.py.
+One request per deliberate lookup returns both the lemma (in the context of the
+sentence) and a translation, for any target language. Everything the request
+needs arrives in an immutable LlmConfig built by the UI thread (llm_settings.py),
+so this module stays free of Qt imports and can be unit-tested without a
+QApplication; the threading wrapper lives in llm_worker.py.
 """
 import json
-import os
 import re
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
 from threading import Lock
 from typing import Optional
 
 import requests
 from loguru import logger
 
-API_URL = "https://openrouter.ai/api/v1/chat/completions"
-# Chosen on live subtitle mining: fast enough to stay well inside TIMEOUT_SECONDS
-# and accurate enough on Finnish. Override per-run with VOCABSIEVE_LLM_MODEL.
-DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
-# Short on purpose: the fallback is instant simplemma, so a long wait buys
-# nothing but a frozen-looking window with no feedback.
-TIMEOUT_SECONDS = 8
+from .llm_providers import chat_url, redact_key
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+
+
+@dataclass(frozen=True, slots=True)
+class LlmConfig:
+    """Everything one request needs. Built in the UI thread, read by the worker."""
+    base_url: str
+    model: str
+    api_key: str = field(repr=False)   # never in a repr: reprs end up in logs and test output
+    key_required: bool
+    timeout_seconds: int
+    prompt_template: str               # "" means DEFAULT_PROMPT
+    language_name: str                 # the language being learned, e.g. "Finnish"
+    translation_language_name: str     # e.g. "Russian"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,59 +41,44 @@ class LlmResult:
     error: Optional[str] = None
 
 
-def is_configured() -> bool:
-    return bool(os.environ.get("OPENROUTER_API_KEY"))
+DEFAULT_PROMPT = (
+    'Give the dictionary form (lemma) of the {language} word "{word}" as it is used in this '
+    'sentence: "{sentence}"\n'
+    "\n"
+    "Then translate that dictionary form into {translation_language}: list its main meanings, "
+    "comma-separated, as a dictionary entry would. If the word is part of an idiom in this "
+    "sentence, say so."
+)
+
+# The response format is owned here, never by the editable prompt, so no prompt
+# edit can break parsing. It names "JSON" because DeepSeek's JSON mode requires it.
+SYSTEM_PROMPT = ('Reply ONLY with a JSON object of the form '
+                 '{"lemma": "...", "translation": "..."} and nothing else.')
 
 
-PROMPT_PATH = Path(__file__).parent / "prompts" / "fi_lookup.txt"
-
-# Identical to vocabsieve/prompts/fi_lookup.txt. Kept byte-for-byte the same so
-# the fallback cannot quietly differ from the file the user actually edits.
-DEFAULT_PROMPT = """Укажи **начальную форму** (lemma) слова {word} из предложения {sentence}.
-
-Приведи все основные варианты перевода этой начальной формы на русский язык через запятую, как в словаре. Если это идиома — укажи это явно."""
-
-_logged_prompt_path = False
+def is_configured(config: LlmConfig) -> bool:
+    return bool(config.base_url.strip() and config.model.strip()
+                and (config.api_key or not config.key_required))
 
 
-def _read_prompt() -> str:
-    """Read the editable prompt, falling back to DEFAULT_PROMPT.
+def build_prompt(template: str, word: str, sentence: str, language: str,
+                 translation_language: str) -> str:
+    """Fill the prompt's placeholders with this lookup's data.
 
-    Re-read on every call on purpose: editing the file takes effect on the next
-    click, with no restart. The read costs microseconds against a ~1s network call.
+    str.replace, never str.format: a prompt may contain literal braces, such as a
+    JSON example. {word} and {sentence} are appended if the template omits them,
+    because the model cannot answer without that data; the language placeholders
+    are optional.
     """
-    global _logged_prompt_path
-    try:
-        text = PROMPT_PATH.read_text(encoding="utf-8")
-    except OSError as e:
-        logger.debug(f"LLM prompt file unreadable ({PROMPT_PATH}): {e!r}; using built-in default")
-        return DEFAULT_PROMPT
-    if not text.strip():
-        logger.debug(f"LLM prompt file is empty ({PROMPT_PATH}); using built-in default")
-        return DEFAULT_PROMPT
-    if not _logged_prompt_path:
-        logger.info(f"LLM prompt loaded from {PROMPT_PATH}")
-        _logged_prompt_path = True
-    return text
-
-
-def build_prompt(word: str, sentence: str, target_language: str) -> str:
-    """Fill the editable prompt with this lookup's word, sentence and target language.
-
-    {word} and {sentence} are appended if the template omits them — the model
-    cannot answer without that data. {language} is substituted when present but
-    never appended: the default prompt names the target language in its own
-    words, and a tacked-on line would just repeat it.
-    """
-    template = _read_prompt()
     result = (template
               .replace("{sentence}", sentence)
               .replace("{word}", word)
-              .replace("{language}", target_language))
+              .replace("{translation_language}", translation_language)
+              .replace("{language}", language))
     if "{word}" not in template:
-        result += f"\n\nСлово: {word}"
+        result += f"\n\nWord: {word}"
     if "{sentence}" not in template:
-        result += f"\nПредложение: {sentence}"
+        result += f"\nSentence: {sentence}"
     return result
 
 
@@ -108,48 +99,54 @@ def _extract_json(content: str) -> dict:
     return json.loads(match.group(0))
 
 
-def analyze(word: str, sentence: str, target_language: str) -> LlmResult:
-    """Ask the model for this word's lemma and translation. Never raises."""
-    api_key = os.environ.get("OPENROUTER_API_KEY")
-    if not api_key:
-        return LlmResult(error="OPENROUTER_API_KEY is not set")
+def _post(url: str, headers: dict, body: dict, timeout: int):
+    response = requests.post(url, headers=headers, json=body, timeout=timeout)
+    response.raise_for_status()
+    return response.json()
 
-    model = os.environ.get("VOCABSIEVE_LLM_MODEL") or DEFAULT_MODEL
-    prompt = build_prompt(word, sentence, target_language)
-    # The response format is owned here, never by the editable prompt file, so
-    # no edit to that file can break parsing.
+
+def analyze(word: str, sentence: str, config: LlmConfig) -> LlmResult:
+    """Ask the model for this word's lemma and translation. Never raises."""
+    if not is_configured(config):
+        return LlmResult(error="LLM lookup is not configured (base URL, model or API key missing)")
+
+    prompt = build_prompt(config.prompt_template or DEFAULT_PROMPT, word, sentence,
+                          config.language_name, config.translation_language_name)
     body = {
-        "model": model,
+        "model": config.model,
         "messages": [
-            {"role": "system",
-             "content": 'Ответь ТОЛЬКО объектом JSON вида '
-                        '{"lemma": "...", "translation": "..."} без каких-либо пояснений.'},
+            {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ],
         "response_format": {"type": "json_object"},
         "temperature": 0,
     }
-    logger.debug(f"LLM request: model={model} word={word!r} sentence={sentence!r}")
+    url = chat_url(config.base_url)
+    headers = {"Content-Type": "application/json"}
+    if config.api_key:
+        headers["Authorization"] = f"Bearer {config.api_key}"
+    logger.debug(f"LLM request: url={url} model={config.model} word={word!r} sentence={sentence!r}")
     try:
-        response = requests.post(
-            API_URL,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json=body,
-            timeout=TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        # OpenRouter reports some provider failures as HTTP 200 with an error
-        # body. Without this the KeyError below hides the actual message and the
-        # smoke test in Step 6 becomes undiagnosable.
+        try:
+            payload = _post(url, headers, body, config.timeout_seconds)
+        except requests.HTTPError as e:
+            # Not every OpenAI-compatible server accepts JSON mode (LM Studio wants
+            # json_schema). Parsing already tolerates prose, so ask once without it.
+            if e.response is None or e.response.status_code != 400:
+                raise
+            logger.debug("LLM server rejected the request with HTTP 400; retrying without response_format")
+            body = {key: value for key, value in body.items() if key != "response_format"}
+            payload = _post(url, headers, body, config.timeout_seconds)
+        # OpenRouter reports some provider failures as HTTP 200 with an error body.
         if isinstance(payload, dict) and payload.get("error"):
-            return LlmResult(error=f"provider error: {payload['error']!r}")
+            return LlmResult(error=redact_key(f"provider error: {payload['error']!r}", config.api_key))
         content = payload["choices"][0]["message"]["content"]
         logger.debug(f"LLM raw reply: {content!r}")
         data = _extract_json(content)
     except Exception as e:  # pylint: disable=broad-except
-        logger.debug(f"LLM call failed for {word!r}: {e!r}")
-        return LlmResult(error=repr(e))
+        message = redact_key(f"{type(e).__name__}: {e}", config.api_key)
+        logger.debug(f"LLM call failed for {word!r}: {message}")
+        return LlmResult(error=message)
 
     lemma = data.get("lemma")
     if not isinstance(lemma, str) or not lemma.strip():

@@ -1,63 +1,27 @@
 import pytest
+import requests
 
 from vocabsieve import llm_lemmatizer as llm
+from llm_fakes import make_config
 
 
-def test_build_prompt_substitutes_placeholders(tmp_path, monkeypatch):
-    prompt_file = tmp_path / "fi_lookup.txt"
-    prompt_file.write_text("SENTENCE: {sentence}\nWORD: {word}\nTO: {language}\n", encoding="utf-8")
-    monkeypatch.setattr(llm, "PROMPT_PATH", prompt_file)
-
-    result = llm.build_prompt("voi", "En voi tulla.", "Russian")
-
-    assert "SENTENCE: En voi tulla." in result
-    assert "WORD: voi" in result
-    assert "TO: Russian" in result
+def test_build_prompt_fills_all_four_placeholders():
+    out = llm.build_prompt("{language}|{word}|{sentence}|{translation_language}",
+                           "voi", "En voi tulla.", "Finnish", "Russian")
+    assert out == "Finnish|voi|En voi tulla.|Russian"
 
 
-def test_build_prompt_appends_word_and_sentence_when_placeholders_absent(tmp_path, monkeypatch):
-    prompt_file = tmp_path / "fi_lookup.txt"
-    prompt_file.write_text("Give me the lemma.", encoding="utf-8")
-    monkeypatch.setattr(llm, "PROMPT_PATH", prompt_file)
-
-    result = llm.build_prompt("kissa", "Talossa on kissa.", "Russian")
-
-    assert result.startswith("Give me the lemma.")
-    assert "kissa" in result
-    assert "Talossa on kissa." in result
+def test_build_prompt_leaves_literal_braces_alone():
+    out = llm.build_prompt('Answer like {"lemma": "x"} for {word} in {sentence}',
+                           "voi", "s", "Finnish", "Russian")
+    assert '{"lemma": "x"}' in out
 
 
-def test_build_prompt_falls_back_to_default_when_file_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr(llm, "PROMPT_PATH", tmp_path / "does_not_exist.txt")
-
-    result = llm.build_prompt("kissa", "Talossa on kissa.", "Russian")
-
-    # Assert on wording, not on DEFAULT_PROMPT itself: its placeholders are
-    # already substituted by the time build_prompt returns.
-    assert "начальную форму" in result
-    assert "kissa" in result
-    assert "Talossa on kissa." in result
-    assert "{word}" not in result and "{sentence}" not in result
-
-
-def test_build_prompt_falls_back_to_default_when_file_empty(tmp_path, monkeypatch):
-    prompt_file = tmp_path / "fi_lookup.txt"
-    prompt_file.write_text("   \n\n", encoding="utf-8")
-    monkeypatch.setattr(llm, "PROMPT_PATH", prompt_file)
-
-    result = llm.build_prompt("kissa", "Talossa on kissa.", "Russian")
-
-    assert "начальную форму" in result
-
-
-def test_build_prompt_rereads_file_between_calls(tmp_path, monkeypatch):
-    prompt_file = tmp_path / "fi_lookup.txt"
-    prompt_file.write_text("FIRST {word}", encoding="utf-8")
-    monkeypatch.setattr(llm, "PROMPT_PATH", prompt_file)
-    assert "FIRST" in llm.build_prompt("kissa", "", "Russian")
-
-    prompt_file.write_text("SECOND {word}", encoding="utf-8")
-    assert "SECOND" in llm.build_prompt("kissa", "", "Russian")
+def test_build_prompt_appends_word_and_sentence_when_missing():
+    out = llm.build_prompt("Give me the lemma.", "kissa", "Talossa on kissa.", "Finnish", "Russian")
+    assert out.startswith("Give me the lemma.")
+    assert "kissa" in out
+    assert "Talossa on kissa." in out
 
 
 class _FakeResponse:
@@ -71,91 +35,184 @@ class _FakeResponse:
 
     def raise_for_status(self):
         if self.status_code >= 400:
-            raise RuntimeError(f"HTTP {self.status_code}")
+            raise requests.HTTPError(f"{self.status_code} Client Error", response=self)
 
 
 def _completion(content: str):
     return {"choices": [{"message": {"content": content}}]}
 
 
-@pytest.fixture
-def _api_key(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+def _ok(content='{"lemma": "voida", "translation": "мочь"}'):
+    return _FakeResponse(_completion(content))
 
 
-def test_analyze_parses_lemma_and_translation(monkeypatch, _api_key):
-    monkeypatch.setattr(
-        llm.requests, "post",
-        lambda *a, **k: _FakeResponse(_completion('{"lemma": "voida", "translation": "мочь"}')))
+class _Recorder:
+    """Stand-in for requests.post: returns (or raises) queued replies and records each call."""
 
-    result = llm.analyze("voi", "En voi tulla.", "Russian")
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def __call__(self, url, headers=None, json=None, timeout=None):
+        self.calls.append({"url": url, "headers": headers or {}, "json": json, "timeout": timeout})
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def test_empty_template_means_default_prompt(monkeypatch):
+    rec = _Recorder(_ok())
+    monkeypatch.setattr(llm.requests, "post", rec)
+
+    llm.analyze("voi", "En voi tulla.", make_config())
+
+    user_message = rec.calls[0]["json"]["messages"][1]["content"]
+    assert 'Give the dictionary form (lemma) of the Finnish word "voi"' in user_message
+    assert "En voi tulla." in user_message
+    assert "into Russian" in user_message
+
+
+def test_analyze_uses_the_configured_template(monkeypatch):
+    rec = _Recorder(_ok())
+    monkeypatch.setattr(llm.requests, "post", rec)
+
+    llm.analyze("voi", "En voi tulla.", make_config(prompt_template="MY {word} / {sentence}"))
+
+    assert rec.calls[0]["json"]["messages"][1]["content"] == "MY voi / En voi tulla."
+
+
+def test_analyze_posts_to_the_configured_url_with_model_timeout_and_system_prompt(monkeypatch):
+    rec = _Recorder(_ok())
+    monkeypatch.setattr(llm.requests, "post", rec)
+
+    llm.analyze("voi", "En voi tulla.", make_config())
+
+    call = rec.calls[0]
+    assert call["url"] == "https://x.test/v1/chat/completions"
+    assert call["json"]["model"] == "m"
+    assert call["timeout"] == 8
+    assert call["json"]["messages"][0] == {"role": "system", "content": llm.SYSTEM_PROMPT}
+    assert call["json"]["response_format"] == {"type": "json_object"}
+    assert call["headers"]["Authorization"] == "Bearer secret-key"
+
+
+def test_analyze_sends_no_authorization_header_without_a_key(monkeypatch):
+    rec = _Recorder(_ok())
+    monkeypatch.setattr(llm.requests, "post", rec)
+
+    llm.analyze("voi", "En voi tulla.", make_config(api_key="", key_required=False))
+
+    assert "Authorization" not in rec.calls[0]["headers"]
+
+
+def test_analyze_retries_once_without_response_format_after_http_400(monkeypatch):
+    rec = _Recorder(_FakeResponse({"error": "response_format not supported"}, status_code=400), _ok())
+    monkeypatch.setattr(llm.requests, "post", rec)
+
+    result = llm.analyze("voi", "En voi tulla.", make_config())
+
+    assert len(rec.calls) == 2
+    assert "response_format" in rec.calls[0]["json"]
+    assert "response_format" not in rec.calls[1]["json"]
+    assert result.lemma == "voida"
+
+
+def test_analyze_does_not_retry_other_http_errors(monkeypatch):
+    rec = _Recorder(_FakeResponse({"error": "server"}, status_code=500))
+    monkeypatch.setattr(llm.requests, "post", rec)
+
+    result = llm.analyze("voi", "En voi tulla.", make_config())
+
+    assert len(rec.calls) == 1
+    assert result.lemma is None
+    assert result.error
+
+
+def test_analyze_never_puts_the_key_in_the_error_or_the_log(monkeypatch):
+    from loguru import logger
+    monkeypatch.setattr(llm.requests, "post", _Recorder(RuntimeError("boom Bearer secret-key")))
+    lines = []
+    sink_id = logger.add(lines.append, level="DEBUG")
+    try:
+        result = llm.analyze("voi", "En voi tulla.", make_config())
+    finally:
+        logger.remove(sink_id)
+
+    assert result.error and "secret-key" not in result.error
+    assert lines, "the failed call should have been logged"
+    assert all("secret-key" not in str(line) for line in lines)
+
+
+def test_config_repr_hides_the_key():
+    assert "secret-key" not in repr(make_config())
+
+
+def test_analyze_refuses_an_unconfigured_config_without_a_request(monkeypatch):
+    def must_not_be_called(*a, **k):
+        raise AssertionError("no request may be made without an API key")
+
+    monkeypatch.setattr(llm.requests, "post", must_not_be_called)
+
+    result = llm.analyze("voi", "En voi tulla.", make_config(api_key=""))
+
+    assert result.lemma is None
+    assert result.error
+
+
+def test_is_configured():
+    assert llm.is_configured(make_config()) is True
+    assert llm.is_configured(make_config(api_key="")) is False
+    assert llm.is_configured(make_config(api_key="", key_required=False)) is True
+    assert llm.is_configured(make_config(model="")) is False
+    assert llm.is_configured(make_config(base_url="")) is False
+
+
+def test_analyze_parses_lemma_and_translation(monkeypatch):
+    monkeypatch.setattr(llm.requests, "post", _Recorder(_ok()))
+
+    result = llm.analyze("voi", "En voi tulla.", make_config())
 
     assert result.lemma == "voida"
     assert result.translation == "мочь"
     assert result.error is None
 
 
-def test_analyze_tolerates_markdown_fenced_json(monkeypatch, _api_key):
+def test_analyze_tolerates_markdown_fenced_json(monkeypatch):
     fenced = '```json\n{"lemma": "olla", "translation": "быть"}\n```'
-    monkeypatch.setattr(llm.requests, "post", lambda *a, **k: _FakeResponse(_completion(fenced)))
+    monkeypatch.setattr(llm.requests, "post", _Recorder(_ok(fenced)))
 
-    result = llm.analyze("oon", "Mä oon täällä.", "Russian")
+    result = llm.analyze("oon", "Mä oon täällä.", make_config())
 
     assert result.lemma == "olla"
     assert result.translation == "быть"
 
 
-def test_analyze_returns_error_on_malformed_json(monkeypatch, _api_key):
-    monkeypatch.setattr(llm.requests, "post",
-                        lambda *a, **k: _FakeResponse(_completion("not json at all")))
+def test_analyze_returns_error_on_malformed_json(monkeypatch):
+    monkeypatch.setattr(llm.requests, "post", _Recorder(_ok("not json at all")))
 
-    result = llm.analyze("voi", "En voi tulla.", "Russian")
-
-    assert result.lemma is None
-    assert result.error is not None
-
-
-def test_analyze_returns_error_on_missing_lemma_field(monkeypatch, _api_key):
-    monkeypatch.setattr(llm.requests, "post",
-                        lambda *a, **k: _FakeResponse(_completion('{"translation": "мочь"}')))
-
-    result = llm.analyze("voi", "En voi tulla.", "Russian")
+    result = llm.analyze("voi", "En voi tulla.", make_config())
 
     assert result.lemma is None
     assert result.error is not None
 
 
-def test_analyze_returns_error_on_network_exception(monkeypatch, _api_key):
-    def boom(*a, **k):
-        raise OSError("network down")
+def test_analyze_returns_error_on_missing_lemma_field(monkeypatch):
+    monkeypatch.setattr(llm.requests, "post", _Recorder(_ok('{"translation": "мочь"}')))
 
-    monkeypatch.setattr(llm.requests, "post", boom)
+    result = llm.analyze("voi", "En voi tulla.", make_config())
 
-    result = llm.analyze("voi", "En voi tulla.", "Russian")
+    assert result.lemma is None
+    assert result.error is not None
+
+
+def test_analyze_returns_error_on_network_exception(monkeypatch):
+    monkeypatch.setattr(llm.requests, "post", _Recorder(OSError("network down")))
+
+    result = llm.analyze("voi", "En voi tulla.", make_config())
 
     assert result.lemma is None
     assert "network down" in result.error
-
-
-def test_analyze_returns_error_when_key_missing(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-
-    def must_not_be_called(*a, **k):
-        raise AssertionError("no request may be made without an API key")
-
-    monkeypatch.setattr(llm.requests, "post", must_not_be_called)
-
-    result = llm.analyze("voi", "En voi tulla.", "Russian")
-
-    assert result.lemma is None
-    assert "OPENROUTER_API_KEY" in result.error
-
-
-def test_is_configured_reflects_env(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    assert llm.is_configured() is False
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    assert llm.is_configured() is True
 
 
 @pytest.fixture(autouse=True)

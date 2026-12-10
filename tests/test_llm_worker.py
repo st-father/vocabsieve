@@ -2,14 +2,20 @@ import pytest
 
 from vocabsieve import llm_lemmatizer as llm
 from vocabsieve.llm_worker import LlmLookupWorker
+from llm_fakes import make_config
 
 
 def test_worker_emits_result_with_its_generation(monkeypatch):
-    monkeypatch.setattr(
-        llm, "analyze",
-        lambda word, sentence, lang: llm.LlmResult(lemma="voida", translation="мочь"))
+    seen = {}
 
-    worker = LlmLookupWorker(7, "voi", "En voi tulla.", "Russian")
+    def fake_analyze(word, sentence, config):
+        seen["config"] = config
+        return llm.LlmResult(lemma="voida", translation="мочь")
+
+    monkeypatch.setattr(llm, "analyze", fake_analyze)
+
+    config = make_config()
+    worker = LlmLookupWorker(7, "voi", "En voi tulla.", config)
     emitted = []
     worker.done.connect(lambda gen, word, result: emitted.append((gen, word, result)))
 
@@ -20,6 +26,7 @@ def test_worker_emits_result_with_its_generation(monkeypatch):
     assert generation == 7
     assert word == "voi"
     assert result.lemma == "voida"
+    assert seen["config"] is config
 
 
 def test_worker_emits_error_result_instead_of_raising(monkeypatch):
@@ -28,7 +35,7 @@ def test_worker_emits_error_result_instead_of_raising(monkeypatch):
 
     monkeypatch.setattr(llm, "analyze", boom)
 
-    worker = LlmLookupWorker(1, "voi", "En voi tulla.", "Russian")
+    worker = LlmLookupWorker(1, "voi", "En voi tulla.", make_config())
     emitted = []
     worker.done.connect(lambda gen, word, result: emitted.append(result))
 
