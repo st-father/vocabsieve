@@ -12,6 +12,7 @@ from .network_tab import NetworkTab
 from .tracking_tab import TrackingTab
 from .interface_tab import InterfaceTab
 from .misc_tab import MiscTab
+from .llm_tab import LlmTab
 from ..global_names import settings, logger
 
 
@@ -33,6 +34,7 @@ class ConfigDialog(QDialog):
         self.tabs = QTabWidget()
         self.tab_g = GeneralTab()
         self.tab_s = SourceTab()
+        self.tab_llm = LlmTab()
         self.tab_p = ProcessingTab()
         self.tab_a = AnkiTab()
         self.tab_n = NetworkTab()
@@ -47,6 +49,7 @@ class ConfigDialog(QDialog):
 
         self.tabs.addTab(self.tab_g, "General")
         self.tabs.addTab(self.tab_s, "Sources")
+        self.tabs.addTab(self.tab_llm, "LLM")
         self.tabs.addTab(self.tab_p, "Processing")
         self.tabs.addTab(self.tab_a, "Anki")
         self.tabs.addTab(self.tab_n, "Network")

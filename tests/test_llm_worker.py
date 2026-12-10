@@ -1,7 +1,7 @@
 import pytest
 
 from vocabsieve import llm_lemmatizer as llm
-from vocabsieve.llm_worker import LlmLookupWorker
+from vocabsieve.llm_worker import CallWorker, LlmLookupWorker
 from llm_fakes import make_config
 
 
@@ -44,3 +44,27 @@ def test_worker_emits_error_result_instead_of_raising(monkeypatch):
     assert len(emitted) == 1
     assert emitted[0].lemma is None
     assert "boom" in emitted[0].error
+
+
+def test_call_worker_emits_the_return_value():
+    worker = CallWorker(lambda: 42)
+    got = []
+    worker.done.connect(got.append)
+
+    worker.run()
+
+    assert got == [42]
+
+
+def test_call_worker_emits_the_exception_instead_of_raising():
+    def boom():
+        raise ValueError("x")
+
+    worker = CallWorker(boom)
+    got = []
+    worker.done.connect(got.append)
+
+    worker.run()
+
+    assert len(got) == 1
+    assert isinstance(got[0], ValueError)
