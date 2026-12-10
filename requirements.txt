@@ -27,3 +27,4 @@ python-lzo
 packaging
 typing_extensions
 loguru
+keyring>=25
