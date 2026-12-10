@@ -54,7 +54,7 @@ def test_unknown_provider_falls_back_to_openrouter():
     assert llm_settings.provider_id(FakeStore({"llm/provider": "gone"})) == "openrouter"
 
 
-@pytest.mark.parametrize("raw", ["  sk-x\n", "sk-\nx", "sk-x​", "sk-xы"])
+@pytest.mark.parametrize("raw", ["  sk-x\n", "sk-\nx", "sk-x\u200b", "sk-x\u044b", "\u200b sk-x", "sk-x \u200b"])
 def test_key_is_cleaned_before_saving(fake_keyring, raw):
     store = FakeStore()
     assert llm_settings.save_api_key(store, "openai", raw) is KeyLocation.KEYRING

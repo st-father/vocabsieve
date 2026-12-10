@@ -104,3 +104,19 @@ def test_fetch_models_never_puts_the_key_in_the_exception(monkeypatch):
 def test_redact_key():
     assert redact_key("a secret-key b secret-key", "secret-key") == "a *** b ***"
     assert redact_key("nothing", "") == "nothing"
+
+
+class _ErrorResponse:
+    status_code = 401
+    text = '{"error": "Invalid API key secret-key"}'
+
+    def raise_for_status(self):
+        raise llm_providers.requests.HTTPError("401 Client Error: Unauthorized", response=self)
+
+
+def test_fetch_models_error_includes_the_server_reply_without_the_key(monkeypatch):
+    _capture_get(monkeypatch, _ErrorResponse())
+    with pytest.raises(RuntimeError) as excinfo:
+        fetch_models("https://x.test/v1", "secret-key", 5)
+    assert "Invalid API key" in str(excinfo.value)
+    assert "secret-key" not in str(excinfo.value)

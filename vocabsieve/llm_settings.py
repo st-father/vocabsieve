@@ -64,13 +64,15 @@ def _text(store, key: str, default: str = "") -> str:
 
 
 def clean_key(key: str) -> str:
-    """Strip the key and keep printable ASCII only.
+    """Keep printable ASCII only, then strip.
 
     A key pasted with a newline, a zero-width space or a letter from another
     keyboard layout would otherwise make requests raise an error whose text
-    carries the whole Authorization header.
+    carries the whole Authorization header. Filtering first matters: strip()
+    does not treat a zero-width space as whitespace, so a space behind one
+    would survive and go out as "Bearer  key".
     """
-    return "".join(c for c in (key or "").strip() if " " <= c <= "~")
+    return "".join(c for c in (key or "") if " " <= c <= "~").strip()
 
 
 def provider_id(store) -> str:

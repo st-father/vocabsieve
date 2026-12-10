@@ -67,6 +67,22 @@ def redact_key(text: str, key: str) -> str:
     return text.replace(key, "***") if key else text
 
 
+def describe_error(error: Exception, key: str) -> str:
+    """A key-free, one-line description of a failed request for the log and the UI.
+
+    For an HTTP error it adds the start of the server's reply: "400 Bad Request"
+    alone does not say whether the model id or the key was wrong, and that is
+    exactly what "Test connection" is for.
+    """
+    text = f"{type(error).__name__}: {error}"
+    response = getattr(error, "response", None)
+    if isinstance(error, requests.HTTPError) and response is not None:
+        body = " ".join((getattr(response, "text", "") or "").split())[:200]
+        if body:
+            text += f" — {body}"
+    return redact_key(text, key)
+
+
 def parse_models(payload: object) -> list[str]:
     """Model ids from an OpenAI-style {"data": [{"id": ...}]} reply, sorted.
 
@@ -90,7 +106,7 @@ def fetch_models(base_url: str, api_key: str, timeout: float) -> list[str]:
         response = requests.get(models_url(base_url), headers=headers, timeout=timeout)
         response.raise_for_status()
     except Exception as e:  # pylint: disable=broad-except
-        raise RuntimeError(redact_key(f"{type(e).__name__}: {e}", api_key)) from None
+        raise RuntimeError(describe_error(e, api_key)) from None
     try:
         payload = response.json()
     except ValueError:

@@ -15,7 +15,7 @@ from typing import Optional
 import requests
 from loguru import logger
 
-from .llm_providers import chat_url, redact_key
+from .llm_providers import chat_url, describe_error, redact_key
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
@@ -144,10 +144,13 @@ def analyze(word: str, sentence: str, config: LlmConfig) -> LlmResult:
         logger.debug(f"LLM raw reply: {content!r}")
         data = _extract_json(content)
     except Exception as e:  # pylint: disable=broad-except
-        message = redact_key(f"{type(e).__name__}: {e}", config.api_key)
+        message = describe_error(e, config.api_key)
         logger.debug(f"LLM call failed for {word!r}: {message}")
         return LlmResult(error=message)
 
+    if not isinstance(data, dict):
+        # A model without JSON mode may answer with an array or a bare string.
+        return LlmResult(error=f"model reply is not a JSON object: {str(data)[:200]!r}")
     lemma = data.get("lemma")
     if not isinstance(lemma, str) or not lemma.strip():
         return LlmResult(error=f"model reply has no usable lemma: {data!r}")
@@ -224,9 +227,12 @@ def lemma_for(word: str, language: str) -> Optional[str]:
     """The stored lemma for `word` in `language`, or None if this is not the stored word."""
     if not word:
         return None
-    query = _keys_for(word, language)
+    # Check the stash before computing the word's keys: this runs for every word
+    # lemmatized anywhere (book analysis included), usually with nothing to match.
     keys, result, stored_language = _snapshot()
-    if result is None or stored_language != language or not (keys & query):
+    if result is None or stored_language != language:
+        return None
+    if not (keys & _keys_for(word, language)):
         return None
     return result.lemma
 
@@ -239,10 +245,10 @@ def stashed_result(word: str, language: str) -> Optional[LlmResult]:
     """
     if not word:
         return None
-    query = _keys_for(word, language)
     keys, result, stored_language = _snapshot()
     if result is None or stored_language != language:
         return None
+    query = _keys_for(word, language)
     keys = set(keys)
     if result.lemma:
         keys.add(result.lemma.strip().lower())

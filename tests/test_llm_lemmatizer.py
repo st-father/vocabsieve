@@ -316,3 +316,43 @@ def test_stashed_result_ignores_another_language():
 def test_estonian_lemmatize_prefers_llm_result():
     llm.store_result("majas", llm.LlmResult(lemma="maja"), "et")
     assert lem_word("majas", "et") == "maja"
+
+
+def test_empty_or_other_language_stash_skips_the_key_work(monkeypatch):
+    # lemmatize() runs for every word of a book analysis; with nothing usable in the
+    # stash it must not pay for lem_pre's regexes (the LLM-off path must not get slower).
+    def must_not_be_called(*args):
+        raise AssertionError("_keys_for must not run when the stash cannot match")
+
+    llm.clear()
+    monkeypatch.setattr(llm, "_keys_for", must_not_be_called)
+    assert llm.lemma_for("talo", "fi") is None
+    assert llm.stashed_result("talo", "fi") is None
+
+    monkeypatch.undo()
+    llm.store_result("voi", llm.LlmResult(lemma="voida"), "fi")
+    monkeypatch.setattr(llm, "_keys_for", must_not_be_called)
+    assert llm.lemma_for("talo", "et") is None
+    assert llm.stashed_result("talo", "et") is None
+
+
+def test_http_error_text_includes_the_server_reply_without_the_key(monkeypatch):
+    reply = {"error": {"message": "model gpt-x is not a valid model ID (key secret-key)"}}
+    rec = _Recorder(_FakeResponse(reply, status_code=400), _FakeResponse(reply, status_code=400))
+    monkeypatch.setattr(llm.requests, "post", rec)
+
+    result = llm.analyze("voi", "En voi tulla.", make_config())
+
+    assert result.lemma is None
+    assert "not a valid model ID" in result.error
+    assert "secret-key" not in result.error
+
+
+@pytest.mark.parametrize("content", ['["voida", "мочь"]', '"voida"', "42"])
+def test_analyze_reports_a_reply_that_is_not_a_json_object(monkeypatch, content):
+    monkeypatch.setattr(llm.requests, "post", _Recorder(_ok(content)))
+
+    result = llm.analyze("voi", "En voi tulla.", make_config())   # must not raise
+
+    assert result.lemma is None
+    assert "JSON object" in result.error
