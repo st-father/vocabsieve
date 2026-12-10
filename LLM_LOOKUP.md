@@ -1,19 +1,16 @@
-# LLM lookup patch for VocabSieve
+# LLM lookup for VocabSieve
 
-This clone of VocabSieve (upstream `master` at `9e1e329`, i.e. `v0.12.5` plus three
-later fixes; branch `llm-lookup`) adds a **per-click LLM call** that returns both the
-lemma — resolved in the context of the current sentence — and a translation. It
-started as a Finnish-only patch and now works for **any target language**; it is
-configured in **Configure → LLM**. Plans: `../docs/superpowers/plans/2026-08-01-vocabsieve-llm-lemmatizer.md`
-(cycle 3) and `../docs/superpowers/plans/2026-12-10-vocabsieve-llm-settings.md`
-(settings tab).
+This fork of VocabSieve (upstream `master` at `9e1e329`, i.e. `v0.12.5` plus three
+later fixes) adds a **per-click LLM call** that returns both the lemma — resolved in
+the context of the current sentence — and a translation. It started as a
+Finnish-only patch and now works for **any target language**; it is configured in
+**Configure → LLM**.
 
-Cycle 2's resident **Stanza** lemmatizer was removed: its lemmas were wrong too
-often on live subtitle mining (notably inflected compounds — `paahtoleipää` came
-back unchanged). The branch `finnish-stanza` still holds that work if it is ever
-needed, and `llm-lemmatizer` holds the original step-by-step history of this patch
-on top of `v0.12.4`. `llm-lookup` carries the same code, condensed and continued on
-the newer upstream.
+Why an LLM: word-level lemmatizers get morphologically rich languages wrong too
+often on real subtitle mining. Before this, a resident Stanza lemmatizer was tried
+for Finnish and dropped — notably on inflected compounds (`paahtoleipää` came back
+unchanged), colloquial forms and rare words. The model sees the sentence, so it can
+pick the right reading of an ambiguous form.
 
 ## Configuration (Configure → LLM)
 
@@ -105,7 +102,7 @@ on disk**, which has no rotation.
   (see below) and the Wiktionary source's 403 (`cached_get()` now sends a
   `VocabSieve/<version>` User-Agent, as Wikimedia requires).
 
-## Writing the frequency rank into the note (cycle 4)
+## Writing the frequency rank into the note
 
 Upstream VocabSieve keeps a half-removed **frequency field** setting: `config/anki_tab.py`
 creates the combobox, loads and saves it as `frequency_field`, but the `addRow` that
@@ -144,7 +141,7 @@ the source, **Anki → Frequency field** picks the destination.
   Ordinary subtitle text in the clipboard only fills the sentence. Hover and
   `Ctrl+Shift+D` never send one.
 - **A lookup takes a few seconds** — ~3 s measured on `gemini-3.6-flash`, the default
-  during development; `gemini-3.5-flash-lite` replaced it because the user found it
+  during development; `gemini-3.5-flash-lite` replaced it because it felt
   faster in practice, but that was not timed here. The first call after idle is the
   slow one and can approach the timeout. Nothing in the UI changes during the wait —
   the fields still show the *previous* lookup, and `Ctrl+S` (Add to Anki) reads those
@@ -163,7 +160,7 @@ the source, **Anki → Frequency field** picks the destination.
 - **No caching between lookups**, on purpose: lemmas are context-dependent, so a
   word-keyed cache would discard the context this change exists to capture.
 
-## Environment setup (NOT tracked — redo on a fresh venv)
+## Environment setup (Windows, Python 3.12)
 
 Python 3.12 venv, `pip install pytest`. No LLM SDK is needed — `requests` is
 already a dependency. **`python-lzo` has no cp312 Windows wheel and fails to
@@ -206,15 +203,15 @@ Without `VOCABSIEVE_DEBUG`, close VocabSieve (and the MSI build) first: both sha
 `local_dictionary.py` opens the database at *import* time.
 
 ## Reapplying after an upstream update
-`git fetch origin`, rebase the `llm-lookup` branch onto the new upstream commit, and
+`git fetch` upstream, rebase this branch onto the new upstream commit, and
 resolve the files listed under "What changed" above. The branch is a short series of
-commits on top of upstream; list them with `git log --oneline 9e1e329..llm-lookup`.
+commits on top of upstream; list them with `git log --oneline 9e1e329..HEAD`.
 
 Last done 2026-12-10, from `v0.12.4` to upstream `9e1e329`: no textual conflicts,
 and upstream had not touched `lemmatize`, so `_lemmatize_cached` is still in sync.
 That update brought a regression of its own: upstream `96d6646` broke
 `tools.remove_punctuations` (it stripped punctuation only when followed by `_`);
-the first commit of `llm-lookup` fixes it. Drop that commit once upstream fixes it.
+the first commit on this branch fixes it. Drop that commit once upstream fixes it.
 
 Two spots need real re-derivation, not just accepting hunks:
 - `_lemmatize_cached` in `lemmatizer.py` is a **fork copy** of upstream's original
@@ -225,7 +222,3 @@ Two spots need real re-derivation, not just accepting hunks:
   upstream refactors those, re-place them by intent. In particular `lookup()` is no
   longer a single method: the trigger, `onLlmResult` and `finishLookup` must stay
   consistent with each other.
-
-**Remotes:** `origin` is upstream (fetch only, no write access); the branches are
-backed up to a private remote, `backup`. Keep `llm-lemmatizer` and `finnish-stanza`
-private; publish only `llm-lookup` and what grows from it.

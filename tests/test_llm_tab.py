@@ -1,7 +1,7 @@
 """Offscreen tests of the LLM settings tab.
 
 They create real widgets and write QSettings, so they only run in the isolated
-namespace that VOCABSIEVE_DEBUG=__tests selects (see FINNISH_LLM_NOTES.md, "Run");
+namespace that VOCABSIEVE_DEBUG=__tests selects (see LLM_LOOKUP.md, "Run");
 without it they are skipped rather than touch the user's settings.
 """
 import sys

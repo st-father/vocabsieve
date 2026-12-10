@@ -2,6 +2,48 @@
 ![https://ci.appveyor.com/api/projects/status/32r7s2skrgm9ubva?svg=true](https://ci.appveyor.com/api/projects/status/32r7s2skrgm9ubva?svg=true)
 ![https://img.shields.io/pypi/v/vocabsieve.svg](https://img.shields.io/pypi/v/vocabsieve.svg)
 
+> **This is an unofficial fork** of [FreeLanguageTools/vocabsieve](https://github.com/FreeLanguageTools/vocabsieve),
+> based on upstream `master` (0.12.5 plus later fixes). It is not affiliated with or supported by the upstream
+> project: please report problems with the additions below in this fork's issues, not in the upstream chat rooms.
+
+## What this fork adds
+
+- **LLM lookup for any language.** One request per deliberate lookup (double-click, `Ctrl+D`) asks a language
+  model for the dictionary form of the word *as it is used in its sentence*, plus a translation. This covers what
+  word-level lemmatizers miss — inflected compounds, colloquial forms, rare words. It was built for Finnish and
+  helps any language with rich morphology (Estonian, Hungarian, …). The translation shows up in a new
+  **LLM Translation** dictionary source. If a request fails, the lookup quietly falls back to the built-in
+  lemmatizer.
+- **Configure → LLM.** Provider presets for OpenAI-compatible APIs (OpenRouter, OpenAI, Google Gemini, DeepSeek,
+  Mistral, Groq, and local Ollama / LM Studio) or any custom URL; the API key kept in the system keyring (Windows
+  Credential Manager); a model list loaded from the server; timeout; translation language; an editable prompt with
+  a reset button; and a *Test connection* button.
+- **Frequency rank into Anki.** Restores upstream's half-removed "Frequency" field: the rank from your frequency
+  list is written into the card (Configure → Anki).
+- **Two fixes for 0.12.5:** Wiktionary lookups failing with HTTP 403 (Wikimedia now requires a descriptive
+  User-Agent), and punctuation no longer being stripped from looked-up words.
+
+The LLM lookup is **off by default**. With a hosted provider every lookup is a paid API request; it never fires on
+hover, on `Ctrl+Shift+D` or during imports. Settings, behaviour and design notes: [LLM_LOOKUP.md](LLM_LOOKUP.md).
+
+### Installing this fork
+
+There are no binary releases; install from source with Python 3.12:
+
+```
+git clone https://github.com/st-father/vocabsieve
+cd vocabsieve
+python -m venv .venv
+.venv\Scripts\pip install -e .
+.venv\Scripts\python -m vocabsieve
+```
+
+On Windows, `python-lzo` has no wheel for Python 3.12 and `pip install -e .` stops there; see "Environment setup"
+in [LLM_LOOKUP.md](LLM_LOOKUP.md) for the workaround.
+
+*Modified from upstream VocabSieve in 2026; the commit history lists every change. Licensed, like upstream, under
+the GPL-3.0.*
+
 ## Manual
 
 [New manual](https://docs.freelanguagetools.org/)
