@@ -29,13 +29,13 @@ def _no_network(monkeypatch):
 
 
 def test_uses_the_stashed_translation(source):
-    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"))
+    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"), "fi")
 
     assert source._lookup("voi").definition == "мочь"
 
 
 def test_stash_matches_the_lemma_too(source):
-    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"))
+    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"), "fi")
 
     assert source._lookup("voida").definition == "мочь"
 
@@ -49,7 +49,7 @@ def test_stash_miss_returns_an_error_and_makes_no_call(source):
 
 
 def test_propagates_a_failed_lookups_error(source):
-    llm.store_result("kissa", llm.LlmResult(error="network down"))
+    llm.store_result("kissa", llm.LlmResult(error="network down"), "fi")
 
     result = source._lookup("kissa")
 
@@ -58,9 +58,17 @@ def test_propagates_a_failed_lookups_error(source):
 
 
 def test_returns_error_when_the_reply_had_no_translation(source):
-    llm.store_result("kissa", llm.LlmResult(lemma="kissa", translation=None))
+    llm.store_result("kissa", llm.LlmResult(lemma="kissa", translation=None), "fi")
 
     result = source._lookup("kissa")
 
     assert result.definition is None
     assert result.error is not None
+
+
+def test_source_for_another_language_does_not_see_the_stash():
+    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"), "fi")
+    options = SourceOptions(lemma_policy=LemmaPolicy.no_lemma, display_mode=DisplayMode.markdown,
+                            skip_top=0, collapse_newlines=0)
+
+    assert LLMTranslationSource("et", options)._lookup("voi").definition is None

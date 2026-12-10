@@ -223,41 +223,41 @@ def _clear_llm_state():
 
 
 def test_lemma_for_returns_stored_lemma_case_insensitively():
-    llm.store_result("Voi", llm.LlmResult(lemma="voida", translation="мочь"))
-    assert llm.lemma_for("voi") == "voida"
-    assert llm.lemma_for("VOI") == "voida"
+    llm.store_result("Voi", llm.LlmResult(lemma="voida", translation="мочь"), "fi")
+    assert llm.lemma_for("voi", "fi") == "voida"
+    assert llm.lemma_for("VOI", "fi") == "voida"
 
 
 def test_lemma_for_returns_none_for_other_words():
-    llm.store_result("voi", llm.LlmResult(lemma="voida"))
-    assert llm.lemma_for("kissa") is None
+    llm.store_result("voi", llm.LlmResult(lemma="voida"), "fi")
+    assert llm.lemma_for("kissa", "fi") is None
 
 
 def test_store_result_replaces_previous_click():
-    llm.store_result("voi", llm.LlmResult(lemma="voida"))
-    llm.store_result("kissa", llm.LlmResult(lemma="kissa"))
-    assert llm.lemma_for("voi") is None
-    assert llm.lemma_for("kissa") == "kissa"
+    llm.store_result("voi", llm.LlmResult(lemma="voida"), "fi")
+    llm.store_result("kissa", llm.LlmResult(lemma="kissa"), "fi")
+    assert llm.lemma_for("voi", "fi") is None
+    assert llm.lemma_for("kissa", "fi") == "kissa"
 
 
 def test_failed_result_stores_no_lemma():
-    llm.store_result("voi", llm.LlmResult(error="boom"))
-    assert llm.lemma_for("voi") is None
+    llm.store_result("voi", llm.LlmResult(error="boom"), "fi")
+    assert llm.lemma_for("voi", "fi") is None
 
 
 def test_stashed_result_matches_word_or_lemma():
-    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"))
-    assert llm.stashed_result("voi").translation == "мочь"
-    assert llm.stashed_result("voida").translation == "мочь"
-    assert llm.stashed_result("kissa") is None
+    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"), "fi")
+    assert llm.stashed_result("voi", "fi").translation == "мочь"
+    assert llm.stashed_result("voida", "fi").translation == "мочь"
+    assert llm.stashed_result("kissa", "fi") is None
 
 
 def test_lemma_for_matches_a_quoted_token():
     # lookup() stores 'voi"' (remove_punctuations keeps the quote); readers arrive
     # through lem_pre, which strips it. Both spellings must hit the same entry.
-    llm.store_result('voi"', llm.LlmResult(lemma="voida"))
-    assert llm.lemma_for('voi"') == "voida"
-    assert llm.lemma_for("voi") == "voida"
+    llm.store_result('voi"', llm.LlmResult(lemma="voida"), "fi")
+    assert llm.lemma_for('voi"', "fi") == "voida"
+    assert llm.lemma_for("voi", "fi") == "voida"
 
 
 def test_decide_drops_a_stale_generation():
@@ -276,7 +276,7 @@ from vocabsieve.lemmatizer import lem_word, lemmatize
 
 
 def test_finnish_lemmatize_prefers_llm_result():
-    llm.store_result("voi", llm.LlmResult(lemma="voida"))
+    llm.store_result("voi", llm.LlmResult(lemma="voida"), "fi")
     assert lem_word("voi", "fi") == "voida"
 
 
@@ -287,7 +287,7 @@ def test_finnish_lemmatize_falls_back_to_simplemma():
 
 
 def test_finnish_lemmatize_never_raises(monkeypatch):
-    def boom(_w):
+    def boom(*_args):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(llm, "lemma_for", boom)
@@ -298,6 +298,21 @@ def test_empty_word_is_returned_as_is():
     assert lemmatize("", "fi") == ""
 
 
-def test_non_finnish_ignores_llm_state():
-    llm.store_result("voi", llm.LlmResult(lemma="voida"))
+def test_other_language_ignores_llm_state():
+    llm.store_result("voi", llm.LlmResult(lemma="voida"), "fi")
     assert lemmatize("кошки", "ru") == "кошка"
+
+
+def test_lemma_for_ignores_another_language():
+    llm.store_result("voi", llm.LlmResult(lemma="voida"), "fi")
+    assert llm.lemma_for("voi", "et") is None
+
+
+def test_stashed_result_ignores_another_language():
+    llm.store_result("voi", llm.LlmResult(lemma="voida", translation="мочь"), "fi")
+    assert llm.stashed_result("voi", "et") is None
+
+
+def test_estonian_lemmatize_prefers_llm_result():
+    llm.store_result("majas", llm.LlmResult(lemma="maja"), "et")
+    assert lem_word("majas", "et") == "maja"

@@ -24,9 +24,9 @@ from .global_names import datapath, lock, app, settings  # First local import
 from .analyzer import BookAnalyzer
 from .config import ConfigDialog
 from .stats import StatisticsWindow
-from .dictionary import preprocess_clipboard, langs_supported
+from .dictionary import preprocess_clipboard
 from .llm_worker import LlmLookupWorker
-from .llm_lemmatizer import is_configured as llm_is_configured
+from .llm_settings import load_config as load_llm_config
 from .llm_lemmatizer import decide as llm_decide
 from .local_dictionary import dictdb
 from .importer import KindleVocabImporter, KoreaderVocabImporter, AutoTextImporter, WordListImporter
@@ -77,7 +77,7 @@ class MainWindow(MainWindowBase):
         self.llm_generation: int = 0
         self.llm_threads: list = []
         self.llm_workers: list = []
-        self.pending_lookup: tuple = ("", False, LookupTrigger.double_clicked)
+        self.pending_lookup: tuple = ("", False, LookupTrigger.double_clicked, "en")
         self.pause_polling: bool = False
         self.cognates: set[str] = set()
         app.applicationStateChanged.connect(self.onApplicationStateChanged)
@@ -803,24 +803,32 @@ class MainWindow(MainWindowBase):
             logger.debug("Same word and trigger as previous, skipping look up")
             return
 
-        # Finnish: the lemma comes from a network call, so it cannot be resolved
-        # on the UI thread. Start a worker and continue in onLlmResult(). Nothing
-        # in the UI changes until the answer arrives.
+        # With the LLM lookup on, the lemma comes from a network call, so it cannot
+        # be resolved on the UI thread. Start a worker and continue in
+        # onLlmResult(). Nothing in the UI changes until the answer arrives.
         #
         # Deliberate triggers only. lookup() is also reached from lookupHovered()
         # (main.py:695), which fires for every word the cursor crosses while Shift
         # is held — one billed request and one QThread per word of a mouse sweep.
         # shortcut_exact passes no_lemma=True, i.e. "do not lemmatize", so paying
-        # for a lemma there is pointless. Both fall through to simplemma, instantly.
-        if (settings.value("target_language", "en") == "fi"
-                and llm_is_configured()
-                and not no_lemma
-                and trigger in (LookupTrigger.double_clicked, LookupTrigger.shortcut_normal)):
+        # for a lemma there is pointless. Both skip the LLM and leave the stash
+        # alone: they must not wipe an answer that was already paid for.
+        if not no_lemma and trigger in (LookupTrigger.double_clicked, LookupTrigger.shortcut_normal):
+            try:
+                llm_config = load_llm_config(settings)
+            except Exception as e:  # pylint: disable=broad-except
+                # Never-fail: a broken keyring or registry read means "not configured".
+                logger.info(f"LLM settings unreadable ({type(e).__name__}); looking up without the LLM")
+                llm_config = None
+            if llm_config is None:
+                # Off or incomplete: a stale answer from before must not leak into this lookup.
+                clear_llm_result()
+                self.finishLookup(target, no_lemma, trigger)
+                return
             self.llm_generation += 1
             generation = self.llm_generation
-            target_language = langs_supported.get(settings.value("gtrans_lang", "en"), "English")
             thread = QThread()
-            worker = LlmLookupWorker(generation, target, self.sentence.toPlainText(), target_language)
+            worker = LlmLookupWorker(generation, target, self.sentence.toPlainText(), llm_config)
             worker.moveToThread(thread)
             thread.started.connect(worker.run)
             worker.done.connect(self.onLlmResult)
@@ -831,7 +839,8 @@ class MainWindow(MainWindowBase):
             # Keep references or Qt garbage-collects the running thread and crashes
             self.llm_threads.append(thread)
             self.llm_workers.append(worker)
-            self.pending_lookup = (target, no_lemma, trigger)
+            # The language is remembered with the request: the answer is only valid in it.
+            self.pending_lookup = (target, no_lemma, trigger, settings.value("target_language", "en"))
             # Arm the duplicate guard now, not when the reply lands. Otherwise a
             # second double-click during the silent ~1s wait passes the check at
             # the top of this method and starts a second billed request whose
@@ -844,18 +853,18 @@ class MainWindow(MainWindowBase):
 
     @pyqtSlot(int, str, object)
     def onLlmResult(self, generation: int, word: str, result) -> None:
-        """Continue a Finnish lookup once the LLM answered. Stale replies are dropped.
+        """Continue a lookup once the LLM answered. Stale replies are dropped.
         The decision itself lives in llm_lemmatizer.decide() so it is unit-testable."""
         action = llm_decide(generation, self.llm_generation, result)
         if action == "drop":
             logger.debug(f"Dropping stale LLM reply for {word!r} (gen {generation} != {self.llm_generation})")
             return
+        target, no_lemma, trigger, language = self.pending_lookup
         if action == "clear":
-            logger.info(f"LLM lookup failed for {word!r} ({result.error}); falling back to simplemma")
+            logger.info(f"LLM lookup failed for {word!r} ({result.error}); falling back to the local lemmatizer")
             clear_llm_result()
         else:
-            store_llm_result(word, result)
-        target, no_lemma, trigger = self.pending_lookup
+            store_llm_result(word, result, language)
         self.finishLookup(target, no_lemma, trigger)
 
     def finishLookup(self, target: str, no_lemma: bool, trigger) -> None:

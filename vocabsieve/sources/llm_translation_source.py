@@ -19,7 +19,7 @@ class LLMTranslationSource(DictionarySource):
         super().__init__("LLM Translation", langcode, options)
 
     def _lookup(self, word: str) -> LookupResult:
-        result = llm.stashed_result(word)
+        result = llm.stashed_result(word, self.langcode)
         if result is None:
             return LookupResult(error=f"no LLM result for {word!r} in the current lookup")
         if result.error is not None:

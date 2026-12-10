@@ -167,12 +167,16 @@ def analyze(word: str, sentence: str, config: LlmConfig) -> LlmResult:
 # a reader landing between the two assignments would pair the new word with the
 # previous click's result and return a wrong lemma, not a fallback. Cycle 2's
 # stanza_lemmatizer serialized its state the same way.
+#
+# The language travels with the answer: a lemma is only valid for the language
+# it was asked in, so a reader for another language gets no match.
 _stash_lock = Lock()
 _current_keys: set = set()
 _current_result: Optional[LlmResult] = None
+_current_language: str = ""
 
 
-def _keys_for(word: str) -> set:
+def _keys_for(word: str, language: str) -> set:
     """Every spelling a reader might query this word under.
 
     lookup() stores the word after remove_punctuations(); readers arrive via
@@ -185,7 +189,7 @@ def _keys_for(word: str) -> set:
     raw = (word or "").strip().lower()
     keys = {raw} if raw else set()
     try:
-        pre = lem_pre(word or "", "fi").strip().lower()
+        pre = lem_pre(word or "", language).strip().lower()
     except Exception:  # pylint: disable=broad-except
         pre = ""
     if pre:
@@ -193,39 +197,41 @@ def _keys_for(word: str) -> set:
     return keys
 
 
-def store_result(word: str, result: LlmResult) -> None:
-    """Make `result` the answer for the lookup currently in progress."""
-    global _current_keys, _current_result
-    keys = _keys_for(word)            # regex work stays outside the lock
+def store_result(word: str, result: LlmResult, language: str) -> None:
+    """Make `result` the answer for the lookup currently in progress, in `language`."""
+    global _current_keys, _current_result, _current_language
+    keys = _keys_for(word, language)  # regex work stays outside the lock
     with _stash_lock:
         _current_keys = keys
         _current_result = result
+        _current_language = language
 
 
 def clear() -> None:
-    global _current_keys, _current_result
+    global _current_keys, _current_result, _current_language
     with _stash_lock:
         _current_keys = set()
         _current_result = None
+        _current_language = ""
 
 
 def _snapshot():
     with _stash_lock:
-        return _current_keys, _current_result
+        return _current_keys, _current_result, _current_language
 
 
-def lemma_for(word: str) -> Optional[str]:
-    """The stored lemma for `word`, or None if this is not the stored word."""
+def lemma_for(word: str, language: str) -> Optional[str]:
+    """The stored lemma for `word` in `language`, or None if this is not the stored word."""
     if not word:
         return None
-    query = _keys_for(word)
-    keys, result = _snapshot()
-    if result is None or not (keys & query):
+    query = _keys_for(word, language)
+    keys, result, stored_language = _snapshot()
+    if result is None or stored_language != language or not (keys & query):
         return None
     return result.lemma
 
 
-def stashed_result(word: str) -> Optional[LlmResult]:
+def stashed_result(word: str, language: str) -> Optional[LlmResult]:
     """The stored result if `word` is either the looked-up form or its lemma.
 
     The translation source receives whichever of the two the LemmaPolicy picked,
@@ -233,9 +239,9 @@ def stashed_result(word: str) -> Optional[LlmResult]:
     """
     if not word:
         return None
-    query = _keys_for(word)
-    keys, result = _snapshot()
-    if result is None:
+    query = _keys_for(word, language)
+    keys, result, stored_language = _snapshot()
+    if result is None or stored_language != language:
         return None
     keys = set(keys)
     if result.lemma:
