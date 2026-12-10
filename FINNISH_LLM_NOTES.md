@@ -1,6 +1,7 @@
 # Finnish LLM lemmatizer patch (cycle 3)
 
-This clone of VocabSieve (`v0.12.4`, branch `llm-lemmatizer`) replaces simplemma
+This clone of VocabSieve (upstream `master` at `9e1e329`, i.e. `v0.12.5` plus three
+later fixes; branch `llm-lookup`) replaces simplemma
 for Finnish (`fi`) with a single **per-click LLM call** that returns both the
 lemma — resolved in the context of the current sentence — and a Russian
 translation. Plan: `../docs/superpowers/plans/2026-08-01-vocabsieve-llm-lemmatizer.md`.
@@ -8,7 +9,9 @@ translation. Plan: `../docs/superpowers/plans/2026-08-01-vocabsieve-llm-lemmatiz
 Cycle 2's resident **Stanza** lemmatizer was removed in this cycle: its lemmas
 were wrong too often on live subtitle mining (notably inflected compounds —
 `paahtoleipää` came back unchanged). The branch `finnish-stanza` still holds that
-work if it is ever needed.
+work if it is ever needed, and `llm-lemmatizer` holds the original step-by-step
+history of this patch on top of `v0.12.4`. `llm-lookup` carries the same code,
+condensed into four commits on the newer upstream.
 
 ## Configuration (environment variables)
 
@@ -172,8 +175,16 @@ Close the MSI build of VocabSieve before running either: both share
 just as much as launching the app does.
 
 ## Reapplying after an upstream update
-`git fetch`, rebase the `llm-lemmatizer` branch onto the new tag, and resolve the
-files listed under "What changed" above.
+`git fetch origin`, rebase the `llm-lookup` branch onto the new upstream commit, and
+resolve the files listed under "What changed" above. The branch is four commits —
+the `remove_punctuations` fix, the stdio fix, the LLM lookup, the frequency field —
+so conflicts stay local to one of them.
+
+Last done 2026-12-10, from `v0.12.4` to upstream `9e1e329`: no textual conflicts,
+and upstream had not touched `lemmatize`, so `_lemmatize_cached` is still in sync.
+That update brought a regression of its own: upstream `96d6646` broke
+`tools.remove_punctuations` (it stripped punctuation only when followed by `_`);
+the first commit of `llm-lookup` fixes it. Drop that commit once upstream fixes it.
 
 Two spots need real re-derivation, not just accepting hunks:
 - `_lemmatize_cached` in `lemmatizer.py` is a **fork copy** of upstream's original
@@ -185,5 +196,6 @@ Two spots need real re-derivation, not just accepting hunks:
   longer a single method: the trigger, `onLlmResult` and `finishLookup` must stay
   consistent with each other.
 
-**This branch has no remote.** Losing the clone loses the work — consider
-`git format-patch finnish-stanza..llm-lemmatizer` into the parent repository.
+**Remotes:** `origin` is upstream (fetch only, no write access); the branches are
+backed up to a private remote, `backup`. Keep `llm-lemmatizer` and `finnish-stanza`
+private; publish only `llm-lookup` and what grows from it.
