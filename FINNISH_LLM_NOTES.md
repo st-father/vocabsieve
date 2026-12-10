@@ -1,87 +1,109 @@
-# Finnish LLM lemmatizer patch (cycle 3)
+# LLM lookup patch for VocabSieve
 
 This clone of VocabSieve (upstream `master` at `9e1e329`, i.e. `v0.12.5` plus three
-later fixes; branch `llm-lookup`) replaces simplemma
-for Finnish (`fi`) with a single **per-click LLM call** that returns both the
-lemma — resolved in the context of the current sentence — and a Russian
-translation. Plan: `../docs/superpowers/plans/2026-08-01-vocabsieve-llm-lemmatizer.md`.
+later fixes; branch `llm-lookup`) adds a **per-click LLM call** that returns both the
+lemma — resolved in the context of the current sentence — and a translation. It
+started as a Finnish-only patch and now works for **any target language**; it is
+configured in **Configure → LLM**. Plans: `../docs/superpowers/plans/2026-08-01-vocabsieve-llm-lemmatizer.md`
+(cycle 3) and `../docs/superpowers/plans/2026-12-10-vocabsieve-llm-settings.md`
+(settings tab).
 
-Cycle 2's resident **Stanza** lemmatizer was removed in this cycle: its lemmas
-were wrong too often on live subtitle mining (notably inflected compounds —
-`paahtoleipää` came back unchanged). The branch `finnish-stanza` still holds that
-work if it is ever needed, and `llm-lemmatizer` holds the original step-by-step
-history of this patch on top of `v0.12.4`. `llm-lookup` carries the same code,
-condensed into four commits on the newer upstream.
+Cycle 2's resident **Stanza** lemmatizer was removed: its lemmas were wrong too
+often on live subtitle mining (notably inflected compounds — `paahtoleipää` came
+back unchanged). The branch `finnish-stanza` still holds that work if it is ever
+needed, and `llm-lemmatizer` holds the original step-by-step history of this patch
+on top of `v0.12.4`. `llm-lookup` carries the same code, condensed and continued on
+the newer upstream.
 
-## Configuration (environment variables)
+## Configuration (Configure → LLM)
 
-| Variable | Required | Default | Notes |
+Every setting applies from the next click; no restart, no Windows sign-out.
+
+| Setting | QSettings key | Default | Notes |
 |---|---|---|---|
-| `OPENROUTER_API_KEY` | yes | — | Without it the Finnish path degrades silently to simplemma. No error dialog. |
-| `VOCABSIEVE_LLM_MODEL` | no | `google/gemini-3.5-flash-lite` | Any OpenRouter model id. Prefer one whose `supported_parameters` include `response_format`. |
+| Use an LLM… | `llm/enabled` | off | Off: every lookup behaves exactly as upstream. |
+| Provider | `llm/provider` | `openrouter` | Presets for OpenAI-compatible APIs (`llm_providers.PROVIDERS`): OpenRouter, OpenAI, Google Gemini, DeepSeek, Mistral, Groq, Ollama, LM Studio, Custom. |
+| API URL | `llm/custom_base_url` | — | Editable for Custom only; a trailing `/` or `/chat/completions` is tolerated. |
+| API key | keyring / `llm/api_key/<provider>` | — | See below. Not needed for Ollama / LM Studio. |
+| Model | `llm/model/<provider>` | `google/gemini-3.5-flash-lite` for OpenRouter, none elsewhere | Remembered per provider. **Load models** fills the list from `GET {base}/models` and keeps the selected model. |
+| Translate into | `llm/translation_language` | the Google Translate target (`gtrans_lang`) on first open | |
+| Timeout | `llm/timeout` | 8 s | 1–120 s, per attempt. |
+| Prompt | `llm/prompt` | empty = built-in | See below. |
 
-Both must be set as **user-level** Windows environment variables (`setx`, or
-System Properties → Environment Variables), not `$env:` assignments: the desktop
-shortcut launches `pythonw` outside any shell and would never see a shell-local
-value. Changing either **requires a Windows sign-out** to take effect everywhere.
+**Test connection** sends one real (billed) request for `houses` in an English test
+sentence and shows the lemma, the translation and the time, or the error.
 
-Verify without printing the secret:
+### Where the API key lives
 
-```powershell
-[bool][Environment]::GetEnvironmentVariable("OPENROUTER_API_KEY", "User")
-```
+1. The system keyring via `keyring` — on Windows the **Credential Manager**, service
+   `VocabSieve`, user `llm/<provider id>`. One key per provider.
+2. If `keyring` is missing or has no usable backend: plain text in QSettings
+   (`llm/api_key/<provider>`, i.e. the registry). The tab says so under the field.
+3. For OpenRouter only, as a last resort: the `OPENROUTER_API_KEY` environment
+   variable (the pre-tab setup). The field then stays empty with the hint "Using the
+   OPENROUTER_API_KEY environment variable" and the key is never copied anywhere.
 
-Note that `Remove-Item Env:OPENROUTER_API_KEY` only clears the variable for the
-*current process*; the persistent user-level value above is untouched. To run
-without a key, remove it and launch the app in that same shell session.
+Keys are stripped and reduced to printable ASCII, and never appear in logs or error
+text. `VOCABSIEVE_LLM_MODEL`, `TIMEOUT_SECONDS` and `prompts/fi_lookup.txt` no longer
+exist.
 
 ## The prompt is the tuning surface
 
-`vocabsieve/prompts/fi_lookup.txt` is **re-read on every request** — edit it and
-click the next word, no restart. `llm_lemmatizer.DEFAULT_PROMPT` is a byte-for-byte
-copy, used only if the file is missing or empty.
+The built-in prompt (`llm_lemmatizer.DEFAULT_PROMPT`) is English and names no
+language itself; `{word}`, `{sentence}`, `{language}` (the target language, e.g.
+"Finnish") and `{translation_language}` (e.g. "Russian") are substituted, and
+`{word}` / `{sentence}` are appended if a custom prompt omits them. Literal braces
+(a JSON example) are left alone. The setting stores only a prompt that differs from
+the built-in one, so an unedited setup picks up an improved default on update;
+**Reset to default prompt** clears it.
 
 The response format (`{"lemma": …, "translation": …}`) is owned by code
-(`analyze()`'s system message plus `response_format`), never by the prompt file,
-so no edit to that file can break parsing.
+(`SYSTEM_PROMPT` plus `response_format`), never by the prompt, so no edit can break
+parsing. A server that rejects `response_format` with HTTP 400 (LM Studio wants
+`json_schema`) gets the request once more without it.
 
-`{word}`, `{sentence}` and `{language}` are substituted if present; `{word}` and
-`{sentence}` are appended if the template omits them. **`{language}` is not in the
-default prompt** — the prompt names Russian in its own words, so the app's
-`gtrans_lang` setting is passed to the model but has no effect on the output
-language. To translate into something else, edit the prompt text.
-
-The full request and the raw reply are logged at DEBUG level (visible in the
-built-in log view) — the only way to see what the model actually returned while
-tuning. This also means **subtitle text is written to the session log on disk**,
-which has no rotation.
+The request (URL, model, word, sentence) and the raw reply are logged at DEBUG level
+(visible in the built-in log view) — the only way to see what the model actually
+returned while tuning. This also means **subtitle text is written to the session log
+on disk**, which has no rotation.
 
 ## What changed (tracked in this repo)
-- `vocabsieve/llm_lemmatizer.py` (new): Qt-free core — prompt loading, the
-  OpenRouter call (`analyze()`, never raises), reply parsing (tolerates ```json
-  fences), the single-slot lemma stash, and the pure `decide()` helper that
-  chooses `drop`/`store`/`clear` for an arriving reply.
-- `vocabsieve/llm_worker.py` (new): `LlmLookupWorker(QObject)` running `analyze()`
-  off the UI thread and emitting `(generation, word, LlmResult)`.
-- `vocabsieve/prompts/fi_lookup.txt` (new): the editable prompt.
+- `vocabsieve/llm_providers.py` (new, Qt-free): provider presets, base-URL
+  normalization, `fetch_models()`, `redact_key()`.
+- `vocabsieve/llm_lemmatizer.py` (new, Qt-free): `LlmConfig`, the default and system
+  prompts, `analyze(word, sentence, config)` (never raises; HTTP-400 retry without
+  `response_format`), reply parsing (tolerates ```json fences), the single-slot lemma
+  stash keyed by word **and language**, and the pure `decide()` helper.
+- `vocabsieve/llm_settings.py` (new, Qt-free): the `llm/*` keys, key storage
+  (`save_api_key` / `load_api_key`), `build_config()` and `load_config()` (None when
+  off or incomplete).
+- `vocabsieve/llm_worker.py` (new): `LlmLookupWorker` (the click's request) and
+  `CallWorker` (the tab's model list and connection test) off the UI thread.
+- `vocabsieve/config/llm_tab.py` (new): the LLM tab; registered in
+  `config/config_dialog.py` right after Sources.
 - `vocabsieve/sources/llm_translation_source.py` (new): the `LLM Translation`
-  dictionary source. Reads the stashed answer of the click in progress and
-  **never calls the network itself** — otherwise a bulk import would turn into
-  thousands of billed requests. Registered in `sources/__init__.py`,
-  `tools.py::make_dict_source()` and `dictionary.py::getDictsForLang()` (Finnish
-  only).
-- `vocabsieve/lemmatizer.py`: the `fi` branch of `lemmatize()` reads the LLM stash
-  and falls back to `_lemmatize_cached` (simplemma) on any miss or error, wrapped
-  so it can never raise. Re-exports `store_llm_result`, `clear_llm_result`.
+  dictionary source. Reads the stashed answer of the click in progress for its own
+  language and **never calls the network itself** — otherwise a bulk import would
+  turn into thousands of billed requests. Registered in `sources/__init__.py`,
+  `tools.py::make_dict_source()` and `dictionary.py::getDictsForLang()` (every
+  language).
+- `vocabsieve/lemmatizer.py`: `lemmatize()` reads the LLM stash for the word and
+  language, and falls back to `_lemmatize_cached` (pymorphy3 / simplemma) on any miss
+  or error, wrapped so it can never raise. Re-exports `store_llm_result`,
+  `clear_llm_result`.
 - `vocabsieve/main.py`: `lookup()` split into an async trigger plus the
-  `onLlmResult` slot and `finishLookup()`. Only `double_clicked` /
-  `shortcut_normal` with `no_lemma=False` reach the model — hover lookups and
-  `shortcut_exact` fall through to simplemma instantly, so a Shift mouse sweep
-  costs nothing. `setSentence()` bumps `llm_generation` so a reply for a subtitle
-  that has already scrolled past is discarded.
-- `vocabsieve/__init__.py`: keeps only the UTF-8 stdout/stderr block (Finnish text
-  in prints would otherwise raise `UnicodeEncodeError` on Windows cp125x and pop
-  an error dialog). The torch pre-import block is gone along with torch.
+  `onLlmResult` slot and `finishLookup()`. Only `double_clicked` / `shortcut_normal`
+  with `no_lemma=False` reach the model; they read the config with
+  `load_config(settings)` at click time (a failure there counts as "not configured").
+  Hover lookups and `shortcut_exact` skip the model and leave the stash alone.
+  `setSentence()` bumps `llm_generation` so a reply for a subtitle that has already
+  scrolled past is discarded.
+- `vocabsieve/__init__.py`: the UTF-8 stdout/stderr block (non-ASCII text in prints
+  would otherwise raise `UnicodeEncodeError` on Windows cp125x and pop an error
+  dialog; under `pythonw` the streams are `None`).
+- Two upstream 0.12.5 regressions fixed on this branch: `tools.remove_punctuations`
+  (see below) and the Wiktionary source's 403 (`cached_get()` now sends a
+  `VocabSieve/<version>` User-Agent, as Wikimedia requires).
 
 ## Writing the frequency rank into the note (cycle 4)
 
@@ -116,21 +138,27 @@ Both settings must be set for this to do anything: **General → Frequency list*
 the source, **Anki → Frequency field** picks the destination.
 
 ## Behaviour worth knowing
+- **One request per deliberate lookup.** Double-click and `Ctrl+D` send one; so does a
+  single word (with "single word" mode on) or VocabSieve JSON copied to the
+  clipboard, because `clipboardChanged()` reaches `lookup()` as a double-click.
+  Ordinary subtitle text in the clipboard only fills the sentence. Hover and
+  `Ctrl+Shift+D` never send one.
 - **A lookup takes a few seconds** — ~3 s measured on `gemini-3.6-flash`, the default
   during development; `gemini-3.5-flash-lite` replaced it because the user found it
   faster in practice, but that was not timed here. The first call after idle is the
-  slow one and can approach `TIMEOUT_SECONDS`. Nothing in the UI changes during the
-  wait — the fields still show the *previous* lookup, and `Ctrl+S` (Add to Anki)
-  reads those fields, so pressing it early mines the previous word.
-- **A failed call looks exactly like a good one.** An expired key, exhausted
-  credits or a retired model id degrade every lookup to simplemma with no signal
-  outside the debug log. If lemma quality suddenly drops, read the log first.
+  slow one and can approach the timeout. Nothing in the UI changes during the wait —
+  the fields still show the *previous* lookup, and `Ctrl+S` (Add to Anki) reads those
+  fields, so pressing it early mines the previous word.
+- **A failed call looks exactly like a good one.** An expired key, exhausted credits
+  or a retired model id degrade every lookup to the local lemmatizer with no signal
+  outside the debug log. **Test connection** in the LLM tab is the quick check.
 - **The stash holds one word.** `boldWordInSentence` lemmatizes every token in the
-  sentence, so only the clicked word gets the LLM lemma; other inflected forms of
-  the same lemma stop bolding where simplemma and the model disagree.
-- **The stash is process-global.** Any in-process `lem_word('fi')` caller — the
-  importers, `record.py`'s known-data rebuild — picks up the LLM lemma for the one
-  word equal to the current click's. Harmless for a user who runs no known-word
+  sentence, so only the clicked word gets the LLM lemma; other inflected forms of the
+  same lemma stop bolding where the local lemmatizer and the model disagree.
+- **The stash is process-global.** Any in-process `lem_word(word, language)` caller —
+  the importers, `record.py`'s known-data rebuild — picks up the LLM lemma for the one
+  word (in the same language) equal to the current click's. This now applies to every
+  language with the LLM lookup on. Harmless for a user who runs no known-word
   tracking; if tracking is ever enabled, this needs explicit isolation.
 - **No caching between lookups**, on purpose: lemmas are context-dependent, so a
   word-keyed cache would discard the context this change exists to capture.
@@ -149,36 +177,38 @@ applied to this venv:
    beautifulsoup4, simplemma, pystardict, bidict, flask, charset-normalizer, slpp,
    mobi, sentence_splitter, pymorphy3, pyqtgraph, pymorphy3-dicts-ru,
    pymorphy3-dicts-uk, ebooklib, pyqtdarktheme-fork, pysubs2, markdownify, markdown,
-   loguru, packaging, typing_extensions, waitress, pynput)
+   loguru, packaging, typing_extensions, waitress, keyring)
 3. `pip install readmdict --no-deps`
 4. **Patch `.venv/Lib/site-packages/readmdict/__init__.py`**: its `except
    ModuleNotFoundError: raise SystemExit(...)` becomes `lzo = None`. `readmdict.py`
    already degrades gracefully (LZO-compressed MDX blocks skipped; zlib-compressed
    MDX still work).
 
-Consequence: **LZO-compressed MDX dictionaries are unsupported** in this install
-(everything else — StarDict, zlib-MDX, the local frequency list — works).
+Without `keyring` the app still works, but API keys fall back to plain text in the
+registry. Consequence of step 4: **LZO-compressed MDX dictionaries are unsupported**
+in this install (everything else — StarDict, zlib-MDX, the local frequency list —
+works).
 
 ## Run
-`.venv/Scripts/python -m vocabsieve` (venv on Python 3.12). Target Language must be
-set to Finnish; **changing the language requires restarting the app**. Add
-`LLM Translation` to a definition source group in Configure → Sources to see the
-translation.
+`.venv/Scripts/python -m vocabsieve` (venv on Python 3.12). **Changing the target
+language requires restarting the app.** Add `LLM Translation` to a definition source
+group in Configure → Sources to see the translation.
 
-Tests: `.venv/Scripts/python -m pytest tests/ -v`. They never hit the network
-(`requests.post` is mocked). Three failures in `tests/test_local_dictionary.py`
-are pre-existing — the `testdata/` fixtures they need are not in the repository.
+Tests: `VOCABSIEVE_DEBUG=__tests .venv/Scripts/python -m pytest tests/ -v` (bash).
+`VOCABSIEVE_DEBUG` moves QSettings and the data folder to the `VocabSieve__tests`
+namespace, as upstream's `run_tests.sh` does. The tests never hit the network, the
+real keyring or the `OPENROUTER_API_KEY` variable. Three failures in
+`tests/test_local_dictionary.py` are pre-existing — the `testdata/` fixtures they need
+are not in the repository.
 
-Close the MSI build of VocabSieve before running either: both share
+Without `VOCABSIEVE_DEBUG`, close VocabSieve (and the MSI build) first: both share
 `%LOCALAPPDATA%\FreeLanguageTools\VocabSieve` (`dict.db`, `records.db`), and
-`local_dictionary.py` opens the database at *import* time, so `pytest` touches it
-just as much as launching the app does.
+`local_dictionary.py` opens the database at *import* time.
 
 ## Reapplying after an upstream update
 `git fetch origin`, rebase the `llm-lookup` branch onto the new upstream commit, and
-resolve the files listed under "What changed" above. The branch is four commits —
-the `remove_punctuations` fix, the stdio fix, the LLM lookup, the frequency field —
-so conflicts stay local to one of them.
+resolve the files listed under "What changed" above. The branch is a short series of
+commits on top of upstream; list them with `git log --oneline 9e1e329..llm-lookup`.
 
 Last done 2026-12-10, from `v0.12.4` to upstream `9e1e329`: no textual conflicts,
 and upstream had not touched `lemmatize`, so `_lemmatize_cached` is still in sync.
